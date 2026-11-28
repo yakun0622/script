@@ -146,6 +146,12 @@ def diagnose_login_page(opener) -> None:
                 js = response.read(1_500_000).decode("utf-8", errors="replace")
             asset_candidates.update(_extract_candidates(js))
 
+            if "Login-" in asset_url:
+                print(
+                    f"DIAG: {asset_url.rsplit('/', 1)[-1]} prefix: "
+                    + js[:3500].replace("\n", " ")
+                )
+
             if any(name in asset_url for name in ("Login-", "api-")):
                 route_strings = sorted(
                     {
