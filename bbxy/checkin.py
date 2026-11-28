@@ -134,7 +134,7 @@ def diagnose_login_page(opener) -> None:
     queue = list(script_urls[:12])
     seen: set[str] = set()
 
-    while queue and len(seen) < 30:
+    while queue and len(seen) < 120:
         asset_url = queue.pop(0)
         if asset_url in seen:
             continue
@@ -146,7 +146,7 @@ def diagnose_login_page(opener) -> None:
                 js = response.read(1_500_000).decode("utf-8", errors="replace")
             asset_candidates.update(_extract_candidates(js))
 
-            if any(name in asset_url for name in ("Login-", "api-")):
+            if any(name in asset_url for name in ("Login-", "api-", "Token-")) or any(k in js.lower() for k in ("checkin", "/bbxy/", "签到")):
                 route_strings = sorted(
                     {
                         value
@@ -156,9 +156,9 @@ def diagnose_login_page(opener) -> None:
                         and not value.endswith((".css", ".svg", ".png", ".jpg", ".webp", ".woff", ".woff2"))
                     }
                 )
-                print(f"DIAG: routes in {asset_url.rsplit('/', 1)[-1]}: {route_strings[:200]}")
+                interesting_routes = [v for v in route_strings if any(k in v.lower() for k in ("bbxy", "checkin", "sign", "traffic", "passport", "user"))]\n                if interesting_routes:\n                    print(f"DIAG: interesting routes in {asset_url.rsplit('/', 1)[-1]}: {interesting_routes[:200]}")
 
-                for keyword in ("login", "passwd", "password", "email", "access_token", "authorization", "localstorage", "session", "token", "set-cookie", "async function c", "function f", "remember"):
+                for keyword in ("checkin", "签到", "/bbxy/", "login", "passwd", "password", "email", "access_token", "authorization", "localstorage", "session", "token", "set-cookie", "async function c", "function f", "remember"):
                     pos = js.lower().find(keyword)
                     if pos >= 0:
                         start = max(0, pos - 1000)
