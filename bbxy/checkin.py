@@ -158,11 +158,11 @@ def diagnose_login_page(opener) -> None:
                 )
                 print(f"DIAG: routes in {asset_url.rsplit('/', 1)[-1]}: {route_strings[:200]}")
 
-                for keyword in ("login", "passwd", "password", "email", "access_token", "authorization", "localstorage", "session", "token", "set-cookie"):
+                for keyword in ("login", "passwd", "password", "email", "access_token", "authorization", "localstorage", "session", "token", "set-cookie", "async function c", "function f", "remember"):
                     pos = js.lower().find(keyword)
                     if pos >= 0:
-                        start = max(0, pos - 350)
-                        end = min(len(js), pos + 700)
+                        start = max(0, pos - 1000)
+                        end = min(len(js), pos + 1800)
                         snippet = js[start:end].replace("\n", " ")
                         print(
                             f"DIAG: {asset_url.rsplit('/', 1)[-1]} "
