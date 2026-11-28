@@ -146,6 +146,29 @@ def diagnose_login_page(opener) -> None:
                 js = response.read(1_500_000).decode("utf-8", errors="replace")
             asset_candidates.update(_extract_candidates(js))
 
+            if any(name in asset_url for name in ("Login-", "api-")):
+                route_strings = sorted(
+                    {
+                        value
+                        for value in re.findall(r"[\"'](/[^\"']{1,180})[\"']", js)
+                        if " " not in value
+                        and not value.startswith("//")
+                        and not value.endswith((".css", ".svg", ".png", ".jpg", ".webp", ".woff", ".woff2"))
+                    }
+                )
+                print(f"DIAG: routes in {asset_url.rsplit('/', 1)[-1]}: {route_strings[:200]}")
+
+                for keyword in ("login", "passwd", "password", "email"):
+                    pos = js.lower().find(keyword)
+                    if pos >= 0:
+                        start = max(0, pos - 350)
+                        end = min(len(js), pos + 700)
+                        snippet = js[start:end].replace("\n", " ")
+                        print(
+                            f"DIAG: {asset_url.rsplit('/', 1)[-1]} "
+                            f"snippet around {keyword}: {snippet}"
+                        )
+
             child_refs = re.findall(
                 r"[\"']([^\"']+\.js(?:\?[^\"']*)?)[\"']",
                 js,
