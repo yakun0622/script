@@ -147,7 +147,7 @@ def diagnose_login_page(opener) -> None:
             asset_candidates.update(_extract_candidates(js))
 
             child_refs = re.findall(
-                r"[\"']([^\"']+\\.js(?:\\?[^\"']*)?)[\"']",
+                r"[\"']([^\"']+\.js(?:\?[^\"']*)?)[\"']",
                 js,
                 flags=re.IGNORECASE,
             )
