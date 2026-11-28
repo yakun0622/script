@@ -158,7 +158,7 @@ def diagnose_login_page(opener) -> None:
                 )
                 print(f"DIAG: routes in {asset_url.rsplit('/', 1)[-1]}: {route_strings[:200]}")
 
-                for keyword in ("login", "passwd", "password", "email"):
+                for keyword in ("login", "passwd", "password", "email", "access_token", "authorization", "localstorage", "session", "token", "set-cookie"):
                     pos = js.lower().find(keyword)
                     if pos >= 0:
                         start = max(0, pos - 350)
