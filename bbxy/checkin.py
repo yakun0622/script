@@ -152,6 +152,18 @@ def diagnose_login_page(opener) -> None:
                     + js[:3500].replace("\n", " ")
                 )
 
+            if "auth-" in asset_url:
+                for auth_keyword in ("authorization", "token", "second_factor", "session"):
+                    auth_pos = js.lower().find(auth_keyword)
+                    if auth_pos >= 0:
+                        auth_start = max(0, auth_pos - 1200)
+                        auth_end = min(len(js), auth_pos + 2200)
+                        print(
+                            f"DIAG: {asset_url.rsplit('/', 1)[-1]} "
+                            f"snippet around {auth_keyword}: "
+                            + js[auth_start:auth_end].replace("\n", " ")
+                        )
+
             if any(name in asset_url for name in ("Login-", "api-")):
                 route_strings = sorted(
                     {
