@@ -156,7 +156,9 @@ def diagnose_login_page(opener) -> None:
                         and not value.endswith((".css", ".svg", ".png", ".jpg", ".webp", ".woff", ".woff2"))
                     }
                 )
-                interesting_routes = [v for v in route_strings if any(k in v.lower() for k in ("bbxy", "checkin", "sign", "traffic", "passport", "user"))]\n                if interesting_routes:\n                    print(f"DIAG: interesting routes in {asset_url.rsplit('/', 1)[-1]}: {interesting_routes[:200]}")
+                interesting_routes = [v for v in route_strings if any(k in v.lower() for k in ("bbxy", "checkin", "sign", "traffic", "passport", "user"))]
+                if interesting_routes:
+                    print(f"DIAG: interesting routes in {asset_url.rsplit('/', 1)[-1]}: {interesting_routes[:200]}")
 
                 for keyword in ("checkin", "签到", "/bbxy/", "login", "passwd", "password", "email", "access_token", "authorization", "localstorage", "session", "token", "set-cookie", "async function c", "function f", "remember"):
                     pos = js.lower().find(keyword)
