@@ -77,8 +77,9 @@ def request_json(opener, request: Request) -> dict:
 
 def _extract_candidates(text: str) -> list[str]:
     patterns = [
-        r'["\']([^"\']*(?:login|signin|sign-in|auth)[^"\']*)["\']',
-        r'["\']([^"\']*(?:checkin|check-in)[^"\']*)["\']',
+        r"[\"']([^\"']*(?:login|signin|sign-in|auth)[^\"']*)[\"']",
+        r"[\"']([^\"']*(?:checkin|check-in)[^\"']*)[\"']",
+        r"[\"']((?:/api|/v[0-9]+|/user|/auth)/[^\"']+)[\"']",
     ]
     values: set[str] = set()
     for pattern in patterns:
@@ -111,7 +112,7 @@ def diagnose_login_page(opener) -> None:
         return
 
     form_actions = sorted(
-        set(re.findall(r'<form[^>]+action=["\']([^"\']+)["\']', html, re.IGNORECASE))
+        set(re.findall(r"<form[^>]+action=[\"']([^\"']+)[\"']", html, re.IGNORECASE))
     )
     print(f"DIAG: form actions: {form_actions[:20]}")
 
@@ -119,7 +120,7 @@ def diagnose_login_page(opener) -> None:
     print(f"DIAG: HTML route candidates: {inline_candidates[:50]}")
 
     script_srcs = re.findall(
-        r'<script[^>]+src=["\']([^"\']+)["\']', html, flags=re.IGNORECASE
+        r"<script[^>]+src=[\"']([^\"']+)[\"']", html, flags=re.IGNORECASE
     )
     script_urls: list[str] = []
     for src in script_srcs:
@@ -146,7 +147,7 @@ def diagnose_login_page(opener) -> None:
             asset_candidates.update(_extract_candidates(js))
 
             child_refs = re.findall(
-                r'["\\']([^"\\']+\\.js(?:\\?[^"\\']*)?)["\\']',
+                r"[\"']([^\"']+\\.js(?:\\?[^\"']*)?)[\"']",
                 js,
                 flags=re.IGNORECASE,
             )
