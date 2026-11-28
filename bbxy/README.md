@@ -34,9 +34,19 @@ GitHub Actions 的定时任务可能存在少量延迟。
 
 手动触发一次签到，检查运行日志确认是否成功。
 
+## 当前接口
+
+脚本使用 BBXY 当前前端对应的 API：
+
+- 登录：`POST /api/v1/bbxy/passport/login`
+- 签到：`POST /api/v1/bbxy/checkin`
+- 登录成功后使用返回的 `auth_data` 作为 `Authorization` 请求头完成签到。
+
+`auth_data` 不会输出到 Workflow 日志，也不会保存到仓库。
+
 ## 文件说明
 
-- `checkin.py`：登录并签到，使用 CookieJar 自动维护登录 Cookie。
+- `checkin.py`：每次运行时重新登录，获取临时认证信息并签到。
 - `.github/workflows/bbxy-checkin.yml`：每日定时签到 Workflow。
 
-脚本不保存浏览器抓包中的 `cf_clearance`、`PHPSESSID`、`uid`、`key` 等临时 Cookie，而是在每次运行时重新登录并使用登录响应生成的 Cookie 完成签到。
+脚本不依赖浏览器抓包中的 `cf_clearance`、`PHPSESSID`、`uid`、`key` 等旧 Cookie。
