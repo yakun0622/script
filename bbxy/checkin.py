@@ -130,16 +130,39 @@ def diagnose_login_page(opener) -> None:
     print(f"DIAG: same-origin scripts: {script_urls[:20]}")
 
     asset_candidates: set[str] = set()
-    for asset_url in script_urls[:12]:
+    queue = list(script_urls[:12])
+    seen: set[str] = set()
+
+    while queue and len(seen) < 30:
+        asset_url = queue.pop(0)
+        if asset_url in seen:
+            continue
+        seen.add(asset_url)
+
         try:
             asset_req = Request(asset_url, headers={"User-Agent": USER_AGENT})
             with opener.open(asset_req, timeout=TIMEOUT) as response:
-                js = response.read(1_000_000).decode("utf-8", errors="replace")
+                js = response.read(1_500_000).decode("utf-8", errors="replace")
             asset_candidates.update(_extract_candidates(js))
+
+            child_refs = re.findall(
+                r'["\\']([^"\\']+\\.js(?:\\?[^"\\']*)?)["\\']',
+                js,
+                flags=re.IGNORECASE,
+            )
+            for child_ref in child_refs:
+                child_url = urljoin(asset_url, child_ref)
+                if (
+                    urlparse(child_url).netloc == urlparse(BASE_URL).netloc
+                    and child_url not in seen
+                    and child_url not in queue
+                ):
+                    queue.append(child_url)
         except Exception as exc:  # diagnostic only
             print(f"DIAG: asset fetch failed: {asset_url}: {exc}")
 
-    print(f"DIAG: JS route candidates: {sorted(asset_candidates)[:100]}")
+    print(f"DIAG: scanned JS assets: {sorted(seen)}")
+    print(f"DIAG: JS route candidates: {sorted(asset_candidates)[:200]}")
 
 
 def login(opener, email: str, password: str) -> dict:
