@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin, urlparse
 from urllib.request import Request, build_opener
 
 BASE_URL = "https://cn4.cardsakura.buzz"
@@ -96,6 +98,91 @@ def login(email: str, password: str) -> tuple[str, dict]:
     return token, result
 
 
+
+def diagnose_checkin_route() -> None:
+    """Inspect the public user SPA assets for the current check-in API path."""
+    print("DIAG: probing current user-center check-in route.")
+    opener = build_opener()
+    req = Request(
+        f"{BASE_URL}/user",
+        method="GET",
+        headers={"Accept": "text/html,*/*", "User-Agent": USER_AGENT},
+    )
+    try:
+        with opener.open(req, timeout=TIMEOUT) as response:
+            html = response.read(800_000).decode("utf-8", errors="replace")
+            final_url = response.geturl()
+            print(
+                f"DIAG: user page status={response.status} "
+                f"final_url={final_url}"
+            )
+    except Exception as exc:
+        print(f"DIAG: user page fetch failed: {exc}")
+        return
+
+    script_srcs = re.findall(
+        r"<script[^>]+src=[\"']([^\"']+)[\"']",
+        html,
+        flags=re.IGNORECASE,
+    )
+    queue: list[str] = []
+    for src in script_srcs:
+        asset_url = urljoin(final_url, src)
+        if urlparse(asset_url).netloc == urlparse(BASE_URL).netloc:
+            queue.append(asset_url)
+
+    seen: set[str] = set()
+    hits: list[tuple[str, str]] = []
+
+    while queue and len(seen) < 60:
+        asset_url = queue.pop(0)
+        if asset_url in seen:
+            continue
+        seen.add(asset_url)
+        try:
+            asset_req = Request(asset_url, headers={"User-Agent": USER_AGENT})
+            with opener.open(asset_req, timeout=TIMEOUT) as response:
+                js = response.read(2_000_000).decode("utf-8", errors="replace")
+        except Exception as exc:
+            print(f"DIAG: asset fetch failed: {asset_url}: {exc}")
+            continue
+
+        low = js.lower()
+        for keyword in ("checkin", "check-in", "签到", "traffic"):
+            start_pos = 0
+            while True:
+                pos = low.find(keyword.lower(), start_pos)
+                if pos < 0:
+                    break
+                start = max(0, pos - 900)
+                end = min(len(js), pos + 1600)
+                snippet = js[start:end].replace("\n", " ")
+                hits.append((asset_url.rsplit("/", 1)[-1], snippet))
+                start_pos = pos + len(keyword)
+                if len(hits) >= 30:
+                    break
+            if len(hits) >= 30:
+                break
+
+        child_refs = re.findall(
+            r"[\"']([^\"']+\.js(?:\?[^\"']*)?)[\"']",
+            js,
+            flags=re.IGNORECASE,
+        )
+        for child_ref in child_refs:
+            child_url = urljoin(asset_url, child_ref)
+            if (
+                urlparse(child_url).netloc == urlparse(BASE_URL).netloc
+                and child_url not in seen
+                and child_url not in queue
+            ):
+                queue.append(child_url)
+
+    print(f"DIAG: scanned user JS assets: {sorted(seen)}")
+    for filename, snippet in hits[:30]:
+        print(f"DIAG: check-in candidate in {filename}: {snippet}")
+
+
 def is_already_checked_in(message: str) -> bool:
     normalized = message.lower()
     return any(
@@ -114,7 +201,12 @@ def main() -> int:
 
     try:
         token, _ = login(email, password)
-        result = post_json(CHECKIN_URL, {}, token=token)
+        try:
+            result = post_json(CHECKIN_URL, {}, token=token)
+        except RuntimeError as exc:
+            if "HTTP 404" in str(exc):
+                diagnose_checkin_route()
+            raise
         print("Check-in response: " + json.dumps(result, ensure_ascii=False))
 
         message = str(result.get("msg") or result.get("message") or "")
