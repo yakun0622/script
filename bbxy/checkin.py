@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""BBXY daily check-in.
+"""BBXY daily check-in using the current v1 API.
 
-Credentials are read from environment variables:
+Credentials are read from:
 - BBXY_EMAIL
 - BBXY_PASSWORD
 """
@@ -12,14 +12,13 @@ import json
 import os
 import re
 import sys
-import uuid
-from http.cookiejar import CookieJar
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlparse
-from urllib.request import HTTPCookieProcessor, Request, build_opener
+from urllib.request import Request, build_opener
 
 BASE_URL = "https://cn4.cardsakura.buzz"
-LOGIN_URL = f"{BASE_URL}/v2/login"
+API_BASE = f"{BASE_URL}/api/v1"
+LOGIN_URL = f"{API_BASE}/bbxy/passport/login"
 CHECKIN_URL = f"{BASE_URL}/user/checkin"
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -29,218 +28,167 @@ USER_AGENT = (
 TIMEOUT = 30
 
 
-def build_multipart(fields: dict[str, str]) -> tuple[bytes, str]:
-    boundary = f"----WebKitFormBoundary{uuid.uuid4().hex}"
-    parts: list[bytes] = []
-
-    for name, value in fields.items():
-        parts.extend(
-            [
-                f"--{boundary}\r\n".encode(),
-                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode(),
-                value.encode("utf-8"),
-                b"\r\n",
-            ]
-        )
-
-    parts.append(f"--{boundary}--\r\n".encode())
-    return b"".join(parts), boundary
-
-
 def parse_json(raw: bytes) -> dict:
     text = raw.decode("utf-8", errors="replace")
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"Response is not valid JSON: {text[:500]}") from exc
-
     if not isinstance(data, dict):
         raise RuntimeError(f"Unexpected JSON response: {data!r}")
     return data
 
 
-def request_json(opener, request: Request) -> dict:
+def post_json(url: str, payload: dict, token: str = "") -> dict:
+    headers = {
+        "Accept": "application/json",
+        "Content-Language": "zh-CN",
+        "Content-Type": "application/json",
+        "Origin": BASE_URL,
+        "Referer": f"{BASE_URL}/v2/login" if not token else f"{BASE_URL}/user",
+        "User-Agent": USER_AGENT,
+    }
+    if token:
+        # Current BBXY frontend sends the token value directly, without "Bearer ".
+        headers["Authorization"] = token
+
+    request = Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        method="POST",
+        headers=headers,
+    )
+
     try:
-        with opener.open(request, timeout=TIMEOUT) as response:
+        with build_opener().open(request, timeout=TIMEOUT) as response:
             return parse_json(response.read())
     except HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
-        allow = exc.headers.get("Allow", "")
-        final_url = exc.geturl()
-        details = f"HTTP {exc.code} at {final_url}"
-        if allow:
-            details += f" (Allow: {allow})"
-        raise RuntimeError(f"{details}: {body[:500]}") from exc
+        raise RuntimeError(f"HTTP {exc.code} at {exc.geturl()}: {body[:1000]}") from exc
     except URLError as exc:
         raise RuntimeError(f"Network error: {exc.reason}") from exc
 
 
-def _extract_candidates(text: str) -> list[str]:
-    patterns = [
-        r"[\"']([^\"']*(?:login|signin|sign-in|auth)[^\"']*)[\"']",
-        r"[\"']([^\"']*(?:checkin|check-in)[^\"']*)[\"']",
-        r"[\"']((?:/api|/v[0-9]+|/user|/auth)/[^\"']+)[\"']",
-    ]
-    values: set[str] = set()
-    for pattern in patterns:
-        for match in re.findall(pattern, text, flags=re.IGNORECASE):
-            value = match.strip()
-            if 1 < len(value) < 300:
-                values.add(value)
-    return sorted(values)
+def login(email: str, password: str) -> tuple[str, dict]:
+    result = post_json(LOGIN_URL, {"email": email, "password": password})
+    data = result.get("data")
+
+    if not isinstance(data, dict):
+        raise RuntimeError(
+            "Login response does not contain a data object: "
+            + json.dumps(result, ensure_ascii=False)[:500]
+        )
+
+    if data.get("second_factor"):
+        raise RuntimeError("BBXY account requires two-factor authentication.")
+
+    token = str(data.get("auth_data") or "").strip()
+    if not token:
+        safe = {k: ("***" if k == "auth_data" else v) for k, v in data.items()}
+        raise RuntimeError(
+            "Login succeeded but auth_data token is missing: "
+            + json.dumps(safe, ensure_ascii=False)[:500]
+        )
+
+    safe_data = {k: ("***" if k == "auth_data" else v) for k, v in data.items()}
+    print(
+        "Login succeeded: "
+        + json.dumps({"data": safe_data}, ensure_ascii=False)
+    )
+    return token, result
 
 
-def diagnose_login_page(opener) -> None:
-    """Print non-secret route hints when the login POST starts returning 405."""
-    print("DIAG: probing current login page/routes (no credentials are printed).")
+
+def diagnose_checkin_route() -> None:
+    """Inspect the public user SPA assets for the current check-in API path."""
+    print("DIAG: probing current user-center check-in route.")
+    opener = build_opener()
     req = Request(
-        LOGIN_URL,
+        f"{BASE_URL}/user",
         method="GET",
         headers={"Accept": "text/html,*/*", "User-Agent": USER_AGENT},
     )
     try:
         with opener.open(req, timeout=TIMEOUT) as response:
-            html = response.read(512_000).decode("utf-8", errors="replace")
+            html = response.read(800_000).decode("utf-8", errors="replace")
             final_url = response.geturl()
             print(
-                "DIAG: login GET "
-                f"status={response.status} final_url={final_url} "
-                f"content_type={response.headers.get('Content-Type', '')}"
+                f"DIAG: user page status={response.status} "
+                f"final_url={final_url}"
             )
-    except Exception as exc:  # diagnostic only
-        print(f"DIAG: login GET failed: {exc}")
+    except Exception as exc:
+        print(f"DIAG: user page fetch failed: {exc}")
         return
 
-    form_actions = sorted(
-        set(re.findall(r"<form[^>]+action=[\"']([^\"']+)[\"']", html, re.IGNORECASE))
-    )
-    print(f"DIAG: form actions: {form_actions[:20]}")
-
-    inline_candidates = _extract_candidates(html)
-    print(f"DIAG: HTML route candidates: {inline_candidates[:50]}")
-
     script_srcs = re.findall(
-        r"<script[^>]+src=[\"']([^\"']+)[\"']", html, flags=re.IGNORECASE
+        r"<script[^>]+src=[\"']([^\"']+)[\"']",
+        html,
+        flags=re.IGNORECASE,
     )
-    script_urls: list[str] = []
+    queue: list[str] = []
     for src in script_srcs:
-        absolute = urljoin(final_url, src)
-        if urlparse(absolute).netloc == urlparse(BASE_URL).netloc:
-            script_urls.append(absolute)
+        asset_url = urljoin(final_url, src)
+        if urlparse(asset_url).netloc == urlparse(BASE_URL).netloc:
+            queue.append(asset_url)
 
-    print(f"DIAG: same-origin scripts: {script_urls[:20]}")
-
-    asset_candidates: set[str] = set()
-    queue = list(script_urls[:12])
     seen: set[str] = set()
+    hits: list[tuple[str, str]] = []
 
-    while queue and len(seen) < 120:
+    while queue and len(seen) < 60:
         asset_url = queue.pop(0)
         if asset_url in seen:
             continue
         seen.add(asset_url)
-
         try:
             asset_req = Request(asset_url, headers={"User-Agent": USER_AGENT})
             with opener.open(asset_req, timeout=TIMEOUT) as response:
-                js = response.read(1_500_000).decode("utf-8", errors="replace")
-            asset_candidates.update(_extract_candidates(js))
-
-            if any(name in asset_url for name in ("Login-", "api-", "Token-")) or any(k in js.lower() for k in ("checkin", "/bbxy/", "签到")):
-                route_strings = sorted(
-                    {
-                        value
-                        for value in re.findall(r"[\"'](/[^\"']{1,180})[\"']", js)
-                        if " " not in value
-                        and not value.startswith("//")
-                        and not value.endswith((".css", ".svg", ".png", ".jpg", ".webp", ".woff", ".woff2"))
-                    }
-                )
-                interesting_routes = [v for v in route_strings if any(k in v.lower() for k in ("bbxy", "checkin", "sign", "traffic", "passport", "user"))]
-                if interesting_routes:
-                    print(f"DIAG: interesting routes in {asset_url.rsplit('/', 1)[-1]}: {interesting_routes[:200]}")
-
-                for keyword in ("checkin", "签到", "/bbxy/", "login", "passwd", "password", "email", "access_token", "authorization", "localstorage", "session", "token", "set-cookie", "async function c", "function f", "remember"):
-                    pos = js.lower().find(keyword)
-                    if pos >= 0:
-                        start = max(0, pos - 1000)
-                        end = min(len(js), pos + 1800)
-                        snippet = js[start:end].replace("\n", " ")
-                        print(
-                            f"DIAG: {asset_url.rsplit('/', 1)[-1]} "
-                            f"snippet around {keyword}: {snippet}"
-                        )
-
-            child_refs = re.findall(
-                r"[\"']([^\"']+\.js(?:\?[^\"']*)?)[\"']",
-                js,
-                flags=re.IGNORECASE,
-            )
-            for child_ref in child_refs:
-                child_url = urljoin(asset_url, child_ref)
-                if (
-                    urlparse(child_url).netloc == urlparse(BASE_URL).netloc
-                    and child_url not in seen
-                    and child_url not in queue
-                ):
-                    queue.append(child_url)
-        except Exception as exc:  # diagnostic only
+                js = response.read(2_000_000).decode("utf-8", errors="replace")
+        except Exception as exc:
             print(f"DIAG: asset fetch failed: {asset_url}: {exc}")
+            continue
 
-    print(f"DIAG: scanned JS assets: {sorted(seen)}")
-    print(f"DIAG: JS route candidates: {sorted(asset_candidates)[:200]}")
+        low = js.lower()
+        for keyword in ("checkin", "check-in", "签到", "traffic"):
+            start_pos = 0
+            while True:
+                pos = low.find(keyword.lower(), start_pos)
+                if pos < 0:
+                    break
+                start = max(0, pos - 900)
+                end = min(len(js), pos + 1600)
+                snippet = js[start:end].replace("\n", " ")
+                hits.append((asset_url.rsplit("/", 1)[-1], snippet))
+                start_pos = pos + len(keyword)
+                if len(hits) >= 30:
+                    break
+            if len(hits) >= 30:
+                break
 
+        child_refs = re.findall(
+            r"[\"']([^\"']+\.js(?:\?[^\"']*)?)[\"']",
+            js,
+            flags=re.IGNORECASE,
+        )
+        for child_ref in child_refs:
+            child_url = urljoin(asset_url, child_ref)
+            if (
+                urlparse(child_url).netloc == urlparse(BASE_URL).netloc
+                and child_url not in seen
+                and child_url not in queue
+            ):
+                queue.append(child_url)
 
-def login(opener, email: str, password: str) -> dict:
-    body, boundary = build_multipart(
-        {
-            "email": email,
-            "passwd": password,
-            "code_2fa": "",
-            "2fa-code": "",
-        }
-    )
-
-    request = Request(
-        LOGIN_URL,
-        data=body,
-        method="POST",
-        headers={
-            "Accept": "application/json, text/javascript, */*; q=0.01",
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "Origin": BASE_URL,
-            "Referer": LOGIN_URL,
-            "User-Agent": USER_AGENT,
-            "X-Requested-With": "XMLHttpRequest",
-        },
-    )
-    try:
-        return request_json(opener, request)
-    except RuntimeError as exc:
-        if "HTTP 405" in str(exc):
-            diagnose_login_page(opener)
-        raise
-
-
-def checkin(opener) -> dict:
-    request = Request(
-        CHECKIN_URL,
-        data=b"",
-        method="POST",
-        headers={
-            "Accept": "application/json, text/javascript, */*; q=0.01",
-            "Origin": BASE_URL,
-            "Referer": f"{BASE_URL}/user",
-            "User-Agent": USER_AGENT,
-            "X-Requested-With": "XMLHttpRequest",
-        },
-    )
-    return request_json(opener, request)
+    print(f"DIAG: scanned user JS assets: {sorted(seen)}")
+    for filename, snippet in hits[:30]:
+        print(f"DIAG: check-in candidate in {filename}: {snippet}")
 
 
 def is_already_checked_in(message: str) -> bool:
     normalized = message.lower()
-    return any(keyword in normalized for keyword in ("已签到", "已经签到", "重复签到", "already"))
+    return any(
+        keyword in normalized
+        for keyword in ("已签到", "已经签到", "重复签到", "already", "checked in")
+    )
 
 
 def main() -> int:
@@ -251,24 +199,35 @@ def main() -> int:
         print("ERROR: BBXY_EMAIL and BBXY_PASSWORD must be configured.", file=sys.stderr)
         return 2
 
-    cookie_jar = CookieJar()
-    opener = build_opener(HTTPCookieProcessor(cookie_jar))
-
     try:
-        login_result = login(opener, email, password)
-        print(f"Login response: {json.dumps(login_result, ensure_ascii=False)}")
-        if login_result.get("ret") != 1:
-            raise RuntimeError(f"Login failed: {login_result.get('msg', 'unknown error')}")
+        token, _ = login(email, password)
+        try:
+            result = post_json(CHECKIN_URL, {}, token=token)
+        except RuntimeError as exc:
+            if "HTTP 404" in str(exc) or "not valid JSON" in str(exc):
+                diagnose_checkin_route()
+            raise
+        print("Check-in response: " + json.dumps(result, ensure_ascii=False))
 
-        checkin_result = checkin(opener)
-        print(f"Check-in response: {json.dumps(checkin_result, ensure_ascii=False)}")
+        message = str(result.get("msg") or result.get("message") or "")
 
-        message = str(checkin_result.get("msg", ""))
-        if checkin_result.get("ret") == 1 or is_already_checked_in(message):
+        # Legacy-compatible success response.
+        if result.get("ret") == 1:
             print(f"BBXY check-in succeeded: {message or 'success'}")
             return 0
 
-        raise RuntimeError(f"Check-in failed: {message or checkin_result}")
+        # Current API may wrap success under data without ret.
+        if result.get("success") is True or (
+            "data" in result and result.get("ret") is None and not result.get("error")
+        ):
+            print(f"BBXY check-in succeeded: {message or 'success'}")
+            return 0
+
+        if is_already_checked_in(message):
+            print(f"BBXY already checked in today: {message}")
+            return 0
+
+        raise RuntimeError(f"Check-in failed: {message or result}")
     except RuntimeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
