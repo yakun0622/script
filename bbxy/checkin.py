@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import uuid
 from http.cookiejar import CookieJar
 from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin, urlparse
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 BASE_URL = "https://cn4.cardsakura.buzz"
@@ -63,9 +65,81 @@ def request_json(opener, request: Request) -> dict:
             return parse_json(response.read())
     except HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {exc.code}: {body[:500]}") from exc
+        allow = exc.headers.get("Allow", "")
+        final_url = exc.geturl()
+        details = f"HTTP {exc.code} at {final_url}"
+        if allow:
+            details += f" (Allow: {allow})"
+        raise RuntimeError(f"{details}: {body[:500]}") from exc
     except URLError as exc:
         raise RuntimeError(f"Network error: {exc.reason}") from exc
+
+
+def _extract_candidates(text: str) -> list[str]:
+    patterns = [
+        r'["\']([^"\']*(?:login|signin|sign-in|auth)[^"\']*)["\']',
+        r'["\']([^"\']*(?:checkin|check-in)[^"\']*)["\']',
+    ]
+    values: set[str] = set()
+    for pattern in patterns:
+        for match in re.findall(pattern, text, flags=re.IGNORECASE):
+            value = match.strip()
+            if 1 < len(value) < 300:
+                values.add(value)
+    return sorted(values)
+
+
+def diagnose_login_page(opener) -> None:
+    """Print non-secret route hints when the login POST starts returning 405."""
+    print("DIAG: probing current login page/routes (no credentials are printed).")
+    req = Request(
+        LOGIN_URL,
+        method="GET",
+        headers={"Accept": "text/html,*/*", "User-Agent": USER_AGENT},
+    )
+    try:
+        with opener.open(req, timeout=TIMEOUT) as response:
+            html = response.read(512_000).decode("utf-8", errors="replace")
+            final_url = response.geturl()
+            print(
+                "DIAG: login GET "
+                f"status={response.status} final_url={final_url} "
+                f"content_type={response.headers.get('Content-Type', '')}"
+            )
+    except Exception as exc:  # diagnostic only
+        print(f"DIAG: login GET failed: {exc}")
+        return
+
+    form_actions = sorted(
+        set(re.findall(r'<form[^>]+action=["\']([^"\']+)["\']', html, re.IGNORECASE))
+    )
+    print(f"DIAG: form actions: {form_actions[:20]}")
+
+    inline_candidates = _extract_candidates(html)
+    print(f"DIAG: HTML route candidates: {inline_candidates[:50]}")
+
+    script_srcs = re.findall(
+        r'<script[^>]+src=["\']([^"\']+)["\']', html, flags=re.IGNORECASE
+    )
+    script_urls: list[str] = []
+    for src in script_srcs:
+        absolute = urljoin(final_url, src)
+        if urlparse(absolute).netloc == urlparse(BASE_URL).netloc:
+            script_urls.append(absolute)
+
+    print(f"DIAG: same-origin scripts: {script_urls[:20]}")
+
+    asset_candidates: set[str] = set()
+    for asset_url in script_urls[:12]:
+        try:
+            asset_req = Request(asset_url, headers={"User-Agent": USER_AGENT})
+            with opener.open(asset_req, timeout=TIMEOUT) as response:
+                js = response.read(1_000_000).decode("utf-8", errors="replace")
+            asset_candidates.update(_extract_candidates(js))
+        except Exception as exc:  # diagnostic only
+            print(f"DIAG: asset fetch failed: {asset_url}: {exc}")
+
+    print(f"DIAG: JS route candidates: {sorted(asset_candidates)[:100]}")
 
 
 def login(opener, email: str, password: str) -> dict:
@@ -91,7 +165,12 @@ def login(opener, email: str, password: str) -> dict:
             "X-Requested-With": "XMLHttpRequest",
         },
     )
-    return request_json(opener, request)
+    try:
+        return request_json(opener, request)
+    except RuntimeError as exc:
+        if "HTTP 405" in str(exc):
+            diagnose_login_page(opener)
+        raise
 
 
 def checkin(opener) -> dict:
